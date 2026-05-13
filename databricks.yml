@@ -1,0 +1,112 @@
+bundle:
+  name: orange-disease-detector
+
+variables:
+  node_type_id:
+    description: "Databricks cluster node type"
+    default: "Standard_DS3_v2"
+  gpu_node_type_id:
+    description: "GPU node type for training"
+    default: "Standard_NC6s_v3"
+  catalog:
+    description: "Unity Catalog name"
+    default: "orange_disease_catalog"
+  schema:
+    description: "Schema name"
+    default: "orange_disease_schema"
+  model_name:
+    description: "Registered model name"
+    default: "orange_disease_detector_model"
+  serving_endpoint_name:
+    description: "Model serving endpoint name"
+    default: "orange-disease-detector-endpoint"
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: ${DATABRICKS_HOST}
+    run_as:
+      user_name: ${DATABRICKS_USER}
+
+  staging:
+    mode: staging
+    workspace:
+      host: ${DATABRICKS_HOST}
+
+  prod:
+    mode: production
+    workspace:
+      host: ${DATABRICKS_HOST}
+
+resources:
+  jobs:
+    orange_disease_training_job:
+      name: "Orange Disease Detector - Training Pipeline"
+      tasks:
+        - task_key: data_preparation
+          notebook_task:
+            notebook_path: ./notebooks/01_data_preparation.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${var.schema}
+          new_cluster:
+            spark_version: "14.3.x-cpu-ml-scala2.12"
+            node_type_id: ${var.node_type_id}
+            num_workers: 2
+
+        - task_key: model_training
+          depends_on:
+            - task_key: data_preparation
+          notebook_task:
+            notebook_path: ./notebooks/02_model_training.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${var.schema}
+              model_name: ${var.model_name}
+          new_cluster:
+            spark_version: "14.3.x-gpu-ml-scala2.12"
+            node_type_id: ${var.gpu_node_type_id}
+            num_workers: 1
+
+        - task_key: model_evaluation
+          depends_on:
+            - task_key: model_training
+          notebook_task:
+            notebook_path: ./notebooks/03_model_evaluation.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${var.schema}
+              model_name: ${var.model_name}
+          new_cluster:
+            spark_version: "14.3.x-cpu-ml-scala2.12"
+            node_type_id: ${var.node_type_id}
+            num_workers: 1
+
+        - task_key: model_deployment
+          depends_on:
+            - task_key: model_evaluation
+          notebook_task:
+            notebook_path: ./notebooks/04_model_deployment.py
+            base_parameters:
+              model_name: ${var.model_name}
+              serving_endpoint_name: ${var.serving_endpoint_name}
+          new_cluster:
+            spark_version: "14.3.x-cpu-ml-scala2.12"
+            node_type_id: ${var.node_type_id}
+            num_workers: 1
+
+  model_serving_endpoints:
+    orange_disease_endpoint:
+      name: ${var.serving_endpoint_name}
+      config:
+        served_models:
+          - model_name: ${var.catalog}.${var.schema}.${var.model_name}
+            model_version: "1"
+            workload_size: "Small"
+            scale_to_zero_enabled: true
+        auto_capture_config:
+          catalog_name: ${var.catalog}
+          schema_name: ${var.schema}
+          table_name_prefix: "orange_disease_inference"
